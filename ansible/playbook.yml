@@ -1,0 +1,103 @@
+- name: Install and start Prometheus and node_exporter
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    prometheus_version: "3.13.7"
+    node_exporter_version: "1.13.1"
+    downloads:
+      - name: prometheus
+        file: "prometheus-{{ prometheus_version }}.linux-amd64"
+        url: "https://github.com/prometheus/prometheus/releases/download/v{{ prometheus_version }}"
+      - name: node_exporter
+        file: "node_exporter-{{ node_exporter_version }}.linux-amd64"
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}"
+
+  tasks:
+    - name: Create the prometheus service user
+      ansible.builtin.user:
+        name: prometheus
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create the config and data folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: prometheus
+        group: prometheus
+        mode: "0755"
+      loop:
+        - /etc/prometheus
+        - /var/lib/prometheus
+
+    - name: Download and unpack both programs
+      ansible.builtin.unarchive:
+        src: "{{ item.url }}/{{ item.file }}.tar.gz"
+        dest: /opt
+        remote_src: true
+        creates: "/opt/{{ item.file }}/{{ item.name }}"
+      loop: "{{ downloads }}"
+
+    - name: Copy the Prometheus config and alert rules
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/etc/prometheus/{{ item }}"
+        mode: "0644"
+      loop:
+        - prometheus.yml
+        - alert_rules.yml
+      notify: Restart prometheus
+
+    - name: Create the Prometheus service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/prometheus.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Prometheus
+          After=network-online.target
+
+          [Service]
+          User=prometheus
+          ExecStart=/opt/prometheus-{{ prometheus_version }}.linux-amd64/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/prometheus
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart prometheus
+
+    - name: Create the node_exporter service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/node_exporter.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=node_exporter
+          After=network-online.target
+
+          [Service]
+          User=prometheus
+          ExecStart=/opt/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Start both services and enable them at boot
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+        daemon_reload: true
+      loop:
+        - prometheus
+        - node_exporter
+
+  handlers:
+    - name: Restart prometheus
+      ansible.builtin.systemd:
+        name: prometheus
+        state: restarted
+        daemon_reload: true
